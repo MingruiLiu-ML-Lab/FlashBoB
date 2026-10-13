@@ -184,7 +184,10 @@ def run_shape(name, args, device, scm):
             # rotate the order every sample so no arm always runs first
             for arm in timed[index % len(timed):] + timed[:index % len(timed)]:
                 samples[arm].append(harness.time_once(lambda: arms[arm](*operands), device))
-    flops = 10 * batch * heads * length * length * head_dim * 0.5  # five causal matmuls
+    # useful work of the one-pass algorithm: six N x N x D products per head (S, two for F,
+    # three value dots), halved by the causal mask; a kernel that repeats products does not
+    # get credit for them
+    flops = 12 * batch * heads * length * length * head_dim * 0.5
     for arm in timed:
         ms = sorted(samples[arm])
         rows[arm].update(

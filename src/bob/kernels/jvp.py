@@ -5,7 +5,7 @@ $F=\tau(U_QK^\top+QU_K^\top)$ and $\alpha_i=\sum_jP_{ij}F_{ij}$,
 
 $$\dot O = PU_V + \big(P\circ(F-\alpha)\big)V .$$
 
-The kernel streams key tiles once. Every accumulator is linear in the
+Each CTA streams key tiles once. Every accumulator is linear in the
 unnormalized weights $p=\exp(S-m)$, so a running-max update rescales all of
 them by the same factor, and the running max needs no tangent of its own: it
 cancels in the ratios $A/\ell$. $P U_V$ and the uncentered $(P\circ F)V$ share
@@ -16,9 +16,11 @@ the output accumulators stay FP32; only $p$ and $p\circ F$ are rounded to the
 storage dtype as value-dot operands. No LSE or intermediate tensor is written.
 
 Ported from FlashBoB-2 (`flashbob/kernels/triton/jvp_fused.py`, round 2,
-sha256 842edf10...). The only change is grouped-query heads: the key/value
-head of query head `h` is `h // GROUP`, which equals `repeat_interleave` on
-the key/value tensors and needs no cross-head reduction in forward mode.
+sha256 842edf10...). Grouped-query heads use key/value head `h // GROUP`,
+which equals `repeat_interleave` and needs no cross-head reduction. At D128,
+two CTAs compute separate value-feature halves, repeating the score and
+tangent products to reduce each CTA's value-accumulator storage. D64 keeps
+the original grid and full-width accumulators.
 """
 
 from contextlib import nullcontext
@@ -51,6 +53,12 @@ def jvp_kernel(
     # only address products need int64 for arbitrary operand strides.
     # a flat grid also avoids CUDA's 65535 batch-head grid limit
     program = tl.program_id(0)
+    # Separate D128 value halves reduce each CTA's accumulator storage.
+    VALUE_D: tl.constexpr = D // 2 if D == 128 else D
+    value_half = 0
+    if D == 128:
+        value_half = program % 2
+        program = program // 2
     row_blocks = tl.cdiv(N, BLOCK_M)
     row_block, bh = program % row_blocks, program // row_blocks
     bh = bh.to(tl.int64)
@@ -62,6 +70,7 @@ def jvp_kernel(
     row_offsets = rows.to(tl.int64)
     cols = tl.arange(0, BLOCK_N)
     features = tl.arange(0, D)
+    value_features = value_half * VALUE_D + tl.arange(0, VALUE_D)
     q = tl.load(Q + b * STRIDES[0][0] + h * STRIDES[0][1]
                 + row_offsets[:, None] * STRIDES[0][2] + features[None, :],
                 mask=rows[:, None] < N, other=0)
@@ -72,8 +81,8 @@ def jvp_kernel(
     m = tl.full((BLOCK_M,), -3.0e38, tl.float32)
     ell = tl.zeros((BLOCK_M,), tl.float32)
     a = tl.zeros((BLOCK_M,), tl.float32)
-    a1 = tl.zeros((BLOCK_M, D), tl.float32)
-    a23 = tl.zeros((BLOCK_M, D), tl.float32)
+    a1 = tl.zeros((BLOCK_M, VALUE_D), tl.float32)
+    a23 = tl.zeros((BLOCK_M, VALUE_D), tl.float32)
     end = N
     if CAUSAL:
         end = tl.minimum(N, (row_block + 1) * BLOCK_M)
@@ -105,10 +114,10 @@ def jvp_kernel(
         a1 = a1 * r[:, None]
         a23 = a23 * r[:, None]
         v = tl.load(V + b * STRIDES[2][0] + h_kv * STRIDES[2][1]
-                    + key_offsets[:, None] * STRIDES[2][2] + features[None, :],
+                    + key_offsets[:, None] * STRIDES[2][2] + value_features[None, :],
                     mask=keys[:, None] < N, other=0)
         uv = tl.load(UV + b * STRIDES[5][0] + h_kv * STRIDES[5][1]
-                     + key_offsets[:, None] * STRIDES[5][2] + features[None, :],
+                     + key_offsets[:, None] * STRIDES[5][2] + value_features[None, :],
                      mask=keys[:, None] < N, other=0)
         pc, pfc = p.to(q.dtype), pf.to(q.dtype)
         a1 = tl.dot(pc, v, a1)
@@ -117,7 +126,7 @@ def jvp_kernel(
         m = m_new
     out = a1 / ell[:, None]
     tangent = a23 / ell[:, None] - (a / ell)[:, None] * out
-    offsets = bh * N * D + row_offsets[:, None] * D + features[None, :]
+    offsets = bh * N * D + row_offsets[:, None] * D + value_features[None, :]
     tl.store(O + offsets, out, mask=rows[:, None] < N)
     tl.store(OD + offsets, tangent, mask=rows[:, None] < N)
 
@@ -140,7 +149,7 @@ def attention_jvp(q, k, v, u_q, u_k, u_v, *, causal: bool, scale: float):
     device = q.device
     context = nullcontext() if device.index == torch.cuda.current_device() else torch.cuda.device(device)
     with context:
-        jvp_kernel[lambda meta: (triton.cdiv(n, meta["BLOCK_M"]) * b * h,)](
+        jvp_kernel[lambda meta: (triton.cdiv(n, meta["BLOCK_M"]) * b * h * (2 if d == 128 else 1),)](
             *operands, out, tangent, strides, h, h // k.shape[1], n, d, scale, causal,
             B=b, ARCH=torch.cuda.get_device_capability(device),
         )
