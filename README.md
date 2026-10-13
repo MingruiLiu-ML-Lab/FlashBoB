@@ -119,7 +119,8 @@ demonstrates, and the conversion table between this API and
 ## Support
 
 - CPU: differentiable PyTorch reference.
-- CUDA MHA: FP16 or BF16, head dimension 32, 64, or 128.
+- CUDA MHA: FP16 or BF16, head dimension 32, 64, or 128; FP32 for square
+  attention without a window.
 - CUDA GQA/MQA: BF16, equal query and key lengths, group size at most 32.
 - Reverse-mode differentiation through second order; forward-mode JVP on
   square attention without a window.

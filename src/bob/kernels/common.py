@@ -31,6 +31,7 @@ Given input gradients $U_Q, U_K, U_V$ on $dQ$, $dK$, $dV$:
 
 import functools
 
+import torch
 import triton
 import triton.language as tl
 
@@ -42,6 +43,16 @@ LOG2E = tl.constexpr(1.4426950408889634)
 # the same constant for host-side use: launchers pre-scale L into log2 units so
 # the kernels never rescale a score tile
 LOG2E_HOST = 1.4426950408889634
+
+# dot precision of the FP32-tile path per storage dtype: FP16 storage converts
+# exactly to TF32; FP32 storage needs TF32x3, because plain TF32 dots on FP32
+# activations made pretrained GPT-2 HVP blocks up to 790x less accurate than
+# TF32 math attention
+DOT_PRECISION = {
+    torch.float16: "tf32",
+    torch.bfloat16: "tf32",
+    torch.float32: "tf32x3",
+}
 
 
 # ---------------------------------------------------------------------------

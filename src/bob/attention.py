@@ -7,7 +7,9 @@ output `O`, the log-sum-exp `L`, and the first-order gradients `dQ`, `dK`, and
 
 CUDA calls private `torch.ops.aten` entry points. Dense attention uses cuDNN
 SDPA or aten FlashAttention, chosen by compute capability; see
-`CUDNN_MIN_COMPUTE_CAPABILITY`. Sliding-window attention uses
+`CUDNN_MIN_COMPUTE_CAPABILITY`. FP32 (square MHA, no window) uses ATen's
+memory-efficient attention, the only fused SDPA operator that takes FP32.
+Sliding-window attention uses
 `_efficient_attention_forward`, which accepts a window argument. CPU calls
 PyTorch's math SDPA and does not enter the custom autograd bridge.
 
@@ -262,11 +264,29 @@ def _swa_backward(grad_out, q, k, v, aux, *, is_causal, window_size, scale):
     return tuple(t.transpose(1, 2).contiguous() for t in (dq, dk, dv))
 
 
+def _efficient_forward(q, k, v, *, is_causal, scale) -> FlashAux:
+    # the FP32 route: flash and cuDNN SDPA take only FP16/BF16
+    out, lse, seed, offset = torch.ops.aten._scaled_dot_product_efficient_attention(
+        q, k, v, None, True, 0.0, is_causal, scale=scale,
+    )
+    return FlashAux(out=out, lse=lse, cum_seq_q=None, cum_seq_k=None, max_q=q.shape[-2],
+                    max_k=k.shape[-2], philox_seed=seed, philox_offset=offset)
+
+
+def _efficient_backward(grad_out, q, k, v, aux, *, is_causal, scale):
+    return torch.ops.aten._scaled_dot_product_efficient_attention_backward(
+        grad_out, q, k, v, None, aux.out, aux.lse, aux.philox_seed, aux.philox_offset,
+        0.0, [True, True, True, False], is_causal, scale=scale,
+    )[:3]
+
+
 def forward(q, k, v, *, is_causal, window_size, scale) -> FlashAux:
     """Attention forward for the CUDA custom-autograd path."""
     window_size = normalize_window_size(window_size)
     if q.device.type != "cuda":
         raise NotImplementedError("the FlashBoB custom-autograd path requires CUDA")
+    if q.dtype == torch.float32:
+        return _efficient_forward(q, k, v, is_causal=is_causal, scale=scale)
     if window_size > 0:
         return _swa_forward(
             q,
@@ -286,6 +306,8 @@ def first_backward(grad_out, q, k, v, aux, *, is_causal, window_size, scale):
     window_size = normalize_window_size(window_size)
     if q.device.type != "cuda":
         raise NotImplementedError("the FlashBoB custom-autograd path requires CUDA")
+    if q.dtype == torch.float32:
+        return _efficient_backward(grad_out, q, k, v, aux, is_causal=is_causal, scale=scale)
     if window_size > 0:
         return _swa_backward(
             grad_out,

@@ -29,6 +29,7 @@ attention permits `N_Q != N_KV` and requires `H_Q == H_KV`. GQA and MQA permit
 | Square MHA | FP16, BF16 | 32, 64, 128 | Causal, noncausal, or causal window |
 | Rectangular MHA | FP16, BF16 | 32, 64, 128 | Equal head counts; eligible causal calls require `flash-attn` |
 | Square GQA/MQA | BF16 | 32, 64, 128 | `H_Q / H_KV <= 32`; no finite window |
+| Square MHA | FP32 | 32, 64, 128 | Equal query and key lengths, causal or dense, no window, reverse mode only |
 
 Dense CUDA attention uses fused private ATen operators for the forward and
 first backward. Sliding-window attention uses ATen's efficient-attention
@@ -58,6 +59,25 @@ backward, input tensors, and timing order fixed. The H100 and B200 figures are
 historical project measurements without matching artifacts in this checkout.
 The compute-capability threshold therefore requires confirmation on SM90 and
 SM100 before it is treated as performance-optimal on those architectures.
+
+### FP32 route
+
+FP32 inputs keep FP32 storage end to end: the forward and first backward use
+ATen's memory-efficient attention, the only fused SDPA operator that takes FP32,
+and the Triton second backward runs its dots in TF32x3. Keys and values are
+centered by their per-head sequence means before any kernel runs, and the value
+mean is added back to the output. Every derivative is invariant to that shift,
+so gradients are those of the uncentered inputs. Centering removes the error a
+large common-mode key/value vector otherwise leaks into the query-side
+derivatives; real transformer activations develop such a vector with depth.
+
+On the Hessian-vector products of a pretrained GPT-2 with FP32 weights, this
+route kept every parameter block's error vs FP64 within 2x of TF32 math
+attention, while plain TF32 dots in the second backward were up to 790x worse.
+FP16 and BF16 inputs are not centered: re-rounding centered values to 16-bit
+storage cost more accuracy than it saved. Their query-side second derivatives
+can therefore lose accuracy when keys and values share a large common vector,
+for example in deep layers of trained models.
 
 CPU MHA and rectangular calls use a PyTorch math fallback. CPU GQA/MQA is not
 supported.

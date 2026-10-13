@@ -11,7 +11,8 @@ and the zero-input-gradient specializations are independent flags.
 
 Tensors are passed at storage precision. `bf16_source_dots` determines the
 precision of a loaded tile. When disabled, tiles are converted to FP32 after
-load and every `tl.dot` runs in TF32. When enabled, tiles remain at storage
+load and every `tl.dot` uses `common.DOT_PRECISION` for the storage dtype
+(TF32, or TF32x3 for FP32 storage). When enabled, tiles remain at storage
 precision and the dots run on the BF16 tensor cores.
 
 $D$ is computed inside the row pass from the O and dO tiles it loads, then
@@ -482,7 +483,7 @@ def bob_2pass(
         scale=score_scale,
         WINDOW_SIZE=window_size,
         IS_CAUSAL=causal,
-        DOT_INPUT_PRECISION="tf32",
+        DOT_INPUT_PRECISION=common.DOT_PRECISION[Q.dtype],
         REUSE_DQ=reuse_dq,
         USE_BF16_SOURCE_DOTS=bf16_source_dots,
         ZERO_UQ=zero_uq,
@@ -514,7 +515,7 @@ def bob_2pass(
         scale=score_scale,
         WINDOW_SIZE=window_size,
         IS_CAUSAL=causal,
-        DOT_INPUT_PRECISION="tf32",
+        DOT_INPUT_PRECISION=common.DOT_PRECISION[Q.dtype],
         USE_BF16_SOURCE_DOTS=bf16_source_dots,
         ZERO_UQ=zero_uq,
         ZERO_UK=zero_uk,

@@ -14,9 +14,9 @@ from bob.kernels import gqa, jvp, rectangular, square
 
 __all__ = ["sdpa_bob", "sdpa_jvp"]
 
-CUDA_DTYPES = (torch.float16, torch.bfloat16)
+CUDA_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 CUDA_HEAD_DIMS = (32, 64, 128)
-CPU_DTYPES = (*CUDA_DTYPES, torch.float32)
+CPU_DTYPES = CUDA_DTYPES
 
 
 def _validate_inputs(
@@ -95,6 +95,13 @@ def _validate_inputs(
         raise NotImplementedError("window_size>0 requires is_causal=True")
     _optional_nonnegative_integer("q_offset", q_offset)
     _nonnegative_integer("k_offset", k_offset)
+    if q.device.type == "cuda" and q.dtype == torch.float32 and (
+        q.shape[1] != k.shape[1] or q.shape[-2] != k.shape[-2] or window_size
+        or (q_offset is not None and q_offset != k_offset)
+    ):
+        raise NotImplementedError(
+            "FP32 CUDA attention requires equal query and key heads and lengths and no window"
+        )
 
     if scale is not None:
         if isinstance(scale, bool) or not isinstance(scale, numbers.Real):
@@ -237,12 +244,14 @@ class BoBSecondOrder(Function):
 
     @staticmethod
     def forward(ctx, q, k, v, dO, out, lse, meta, q_offset, k_offset,
-                is_causal, window_size, scale):
+                is_causal, window_size, scale, k_centered, v_centered):
         ctx.set_materialize_grads(False)
+        # k and v stay inputs so their gradients reach the graph; the kernels read
+        # the centered copies, which have the same derivatives (see SDPAWithBoB)
         (q, k, v, dO, out, lse), (dQ, dK, dV) = _first_backward(
             q,
-            k,
-            v,
+            k_centered,
+            v_centered,
             dO,
             out,
             lse,
@@ -297,18 +306,29 @@ class BoBSecondOrder(Function):
             window_size=ctx.window_size,
             scale=ctx.scale,
         )
-        return (*grads, None, None, None, None, None, None, None, None)
+        return (*grads, None, None, None, None, None, None, None, None, None, None)
 
 
 class SDPAWithBoB(Function):
     @staticmethod
     def forward(ctx, q, k, v, q_offset, k_offset, is_causal, window_size, scale):
         ctx.set_materialize_grads(False)
+        # FP32 activations develop a large per-head common-mode vector, which leaks
+        # into the q-side derivatives through the not-exactly-zero row sums of the
+        # kernels' rounded statistics. Every output derivative is invariant to
+        # shifting k and v by a constant, and O shifts by the value shift, so the
+        # kernels run on centered k and v and the mean is added back to O. Only FP32:
+        # re-rounding centered values to FP16/BF16 storage cost more accuracy than it
+        # saved in whole-model HVPs.
+        k_centered, v_centered, v_mean = k, v, None
+        if q.dtype == torch.float32:
+            v_mean = v.mean(-2, keepdim=True)
+            k_centered, v_centered = k - k.mean(-2, keepdim=True), v - v_mean
         if q_offset is None:
             aux = attention.forward(
                 q,
-                k,
-                v,
+                k_centered,
+                v_centered,
                 is_causal=is_causal,
                 window_size=window_size,
                 scale=scale,
@@ -317,8 +337,8 @@ class SDPAWithBoB(Function):
         else:
             out, lse = rectangular.rect_forward(
                 q,
-                k,
-                v,
+                k_centered,
+                v_centered,
                 q_offset=q_offset,
                 k_offset=k_offset,
                 is_causal=is_causal,
@@ -326,14 +346,15 @@ class SDPAWithBoB(Function):
                 scale=scale,
             )
             meta = None
-        ctx.save_for_backward(q, k, v, out, lse)
+        # originals keep the graph edges; the centered copies are values only
+        ctx.save_for_backward(q, k, v, out, lse, k_centered, v_centered)
         ctx.meta = meta
         ctx.q_offset = q_offset
         ctx.k_offset = k_offset
         ctx.is_causal = is_causal
         ctx.window_size = window_size
         ctx.scale = scale
-        return out
+        return out if v_mean is None else out + v_mean
 
     @staticmethod
     def backward(ctx, dO):
@@ -341,12 +362,12 @@ class SDPAWithBoB(Function):
         # on an autograd-materialized zero when no downstream g_O exists.
         if dO is None:
             return (None,) * 8
-        q, k, v, out, lse = ctx.saved_tensors
+        q, k, v, out, lse, k_centered, v_centered = ctx.saved_tensors
         if not torch.is_grad_enabled():
             dQ, dK, dV = _first_backward(
                 q,
-                k,
-                v,
+                k_centered,
+                v_centered,
                 dO,
                 out,
                 lse,
@@ -371,6 +392,8 @@ class SDPAWithBoB(Function):
             ctx.is_causal,
             ctx.window_size,
             ctx.scale,
+            k_centered,
+            v_centered,
         )
         return dQ, dK, dV, None, None, None, None, None
 
@@ -405,7 +428,9 @@ def sdpa_bob(
     """Compute SDPA with a FlashBoB second backward.
 
     Tensors use [batch, heads, sequence, head_dim] layout. CUDA supports FP16
-    and BF16 with head dimensions 32, 64, or 128. Square BF16 attention also
+    and BF16 with head dimensions 32, 64, or 128, and FP32 for square MHA without
+    a window (efficient-attention front end, TF32x3 second backward, reverse mode
+    only). Square BF16 attention also
     supports grouped and multi-query heads. Grouped heads cannot be combined
     with rectangular geometry or a sliding window.
 
@@ -557,6 +582,8 @@ def sdpa_jvp(
         )
     if q.device.type != "cuda":
         return sdpa_jvp_math(*operands, is_causal=is_causal, scale=scale)
+    if q.dtype == torch.float32:
+        raise NotImplementedError("sdpa_jvp on CUDA requires FP16 or BF16")
     operands = tuple(t if t.stride(-1) == 1 else t.contiguous() for t in operands)
     score_scale = q.shape[-1] ** -0.5 if scale is None else float(scale)
     return jvp.attention_jvp(*operands, causal=is_causal, scale=score_scale)
