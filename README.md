@@ -1,12 +1,13 @@
 # FlashBoB
 
 FlashBoB adds second-order reverse-mode differentiation to scaled dot-product
-attention (SDPA). Its public API is one PyTorch function that supports
+attention (SDPA). Its operator is one PyTorch function that supports
 multi-head attention (MHA), grouped-query attention (GQA), multi-query
 attention (MQA), unequal query and key lengths, and causal sliding windows.
+A second function computes the forward-mode Jacobian-vector product.
 
 ```python
-from bob import sdpa_bob
+from bob import sdpa_bob, sdpa_jvp
 ```
 
 ## Install
@@ -73,6 +74,23 @@ out = sdpa_bob(q, k, v, is_causal=True, window_size=256)
 Pass `q_offset` and `k_offset` when the tensors use different absolute
 positions.
 
+### Forward mode
+
+`sdpa_jvp` computes the output and its Jacobian-vector product in one Triton
+launch, for Gauss-Newton and other forward-mode products. `sdpa_bob` accepts
+forward-mode dual tensors and takes the same kernel:
+
+```python
+import torch.autograd.forward_ad as fwAD
+from bob import sdpa_bob, sdpa_jvp
+
+out, out_dot = sdpa_jvp(q, k, v, u_q, u_k, u_v, is_causal=True)
+
+with torch.no_grad(), fwAD.dual_level():
+    duals = [fwAD.make_dual(t, u) for t, u in ((q, u_q), (k, u_k), (v, u_v))]
+    out, out_dot = fwAD.unpack_dual(sdpa_bob(*duals, is_causal=True))
+```
+
 ## Examples
 
 For SDPA calls that use only `q`, `k`, `v`, `is_causal`, and `scale`, the
@@ -103,7 +121,8 @@ demonstrates, and the conversion table between this API and
 - CPU: differentiable PyTorch reference.
 - CUDA MHA: FP16 or BF16, head dimension 32, 64, or 128.
 - CUDA GQA/MQA: BF16, equal query and key lengths, group size at most 32.
-- Reverse-mode differentiation through second order.
+- Reverse-mode differentiation through second order; forward-mode JVP on
+  square attention without a window.
 - No dropout or user-provided attention bias.
 
 See [docs/support.md](docs/support.md) for the complete input, route, and

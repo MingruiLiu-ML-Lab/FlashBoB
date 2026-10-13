@@ -1,6 +1,6 @@
 # Support contract
 
-`bob.sdpa_bob` is the only public function:
+`bob` has two public functions. `sdpa_bob` is the attention operator:
 
 ```python
 sdpa_bob(
@@ -84,7 +84,33 @@ positive when supplied.
 
 Reverse-mode differentiation is supported through second order. Call the first
 `torch.autograd.grad` with `create_graph=True`. Dropout, a user-provided bias,
-forward-mode AD, and `torch.func` transforms are outside the supported API.
+and `torch.func` transforms are outside the supported API.
+
+### Forward mode
+
+`sdpa_jvp` returns the attention output and its forward-mode tangent from
+explicit tangents:
+
+```python
+sdpa_jvp(q, k, v, u_q, u_k, u_v, *, is_causal=False, scale=None) -> (out, out_dot)
+```
+
+Each tangent has its primal's shape, dtype, and device. `sdpa_bob` also
+accepts `torch.autograd.forward_ad` dual tensors; an input without a tangent
+contributes a zero tangent. Both paths share one domain:
+
+| Device | Dtype | Head dimension | Geometry |
+|---|---|---|---|
+| CUDA | FP16, BF16 | 32, 64, 128 | Equal query and key lengths, causal or dense, MHA, GQA, or MQA (any group size); no window |
+| CPU | FP16, BF16, FP32 | any | Same geometry, materialized math |
+
+On CUDA one Triton launch computes both outputs and reads strided projection
+views without copying them. Its primal output agrees with the `sdpa_bob`
+forward to storage rounding but is not bitwise identical. The result is not
+differentiable in reverse mode: inputs that require grad must be passed under
+`torch.no_grad()`. Calls under `torch.inference_mode()` are rejected because
+PyTorch drops dual tangents there. CPU dual tensors take the ordinary math
+fallback, which PyTorch differentiates in either mode.
 
 Inputs may be noncontiguous. Outputs and gradients are returned in ordinary
 contiguous PyTorch layout and retain the input dtype and device.

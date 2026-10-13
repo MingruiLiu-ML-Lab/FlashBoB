@@ -143,6 +143,26 @@ def sdpa_math(
         )
 
 
+def sdpa_jvp_math(q, k, v, u_q, u_k, u_v, *, is_causal=False, scale=None):
+    r"""Materialized square $(O, \dot O)$, the CPU path of `sdpa_jvp`.
+
+    $\dot O = PU_V + (P\circ(F-\alpha))V$ with $F=\tau(U_QK^\top+QU_K^\top)$ and
+    $\alpha_i=\sum_jP_{ij}F_{ij}$. Grouped key/value heads are expanded.
+    """
+    group = q.shape[1] // k.shape[1]
+    k, v, u_k, u_v = (t.repeat_interleave(group, dim=1) for t in (k, v, u_k, u_v))
+    scale = q.shape[-1] ** -0.5 if scale is None else scale
+    scores = scale * (q @ k.transpose(-1, -2))
+    if is_causal:
+        mask = build_swa_mask(q.shape[-2], 0, q.device)
+        scores = scores.masked_fill(~mask, float("-inf"))
+    p = torch.softmax(scores, dim=-1)
+    # masked entries have p = 0 and a finite F, so they drop out of every sum
+    f = scale * (u_q @ k.transpose(-1, -2) + q @ u_k.transpose(-1, -2))
+    centered = p * (f - (p * f).sum(-1, keepdim=True))
+    return p @ v, p @ u_v + centered @ v
+
+
 def _cudnn_forward(q, k, v, *, is_causal, scale) -> FlashAux:
     """cuDNN fused attention for dense MHA, GQA, and MQA."""
     out, lse, cum_q, cum_k, max_q, max_k, seed, offset, _ = torch.ops.aten._scaled_dot_product_cudnn_attention.default(

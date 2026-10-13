@@ -5,13 +5,14 @@ import numbers
 import operator
 
 import torch
+import torch.autograd.forward_ad as fwAD
 from torch.autograd import Function
 
 from bob import attention
-from bob.attention import effective_window, sdpa_math
-from bob.kernels import gqa, rectangular, square
+from bob.attention import effective_window, sdpa_jvp_math, sdpa_math
+from bob.kernels import gqa, jvp, rectangular, square
 
-__all__ = ["sdpa_bob"]
+__all__ = ["sdpa_bob", "sdpa_jvp"]
 
 CUDA_DTYPES = (torch.float16, torch.bfloat16)
 CUDA_HEAD_DIMS = (32, 64, 128)
@@ -39,11 +40,6 @@ def _validate_inputs(
     for name, tensor in (("q", q), ("k", k), ("v", v)):
         if not isinstance(tensor, torch.Tensor):
             raise TypeError(f"{name} must be a torch.Tensor")
-        if torch.autograd.forward_ad.unpack_dual(tensor).tangent is not None:
-            raise NotImplementedError(
-                "forward-mode AD is unsupported; use torch.autograd reverse "
-                "mode through second order"
-            )
         if tensor.ndim != 4:
             raise ValueError(
                 f"{name} must be rank 4 [B, H, N, D], got shape {tuple(tensor.shape)}"
@@ -404,6 +400,11 @@ def sdpa_bob(
 
     CPU calls PyTorch's differentiable math implementation. It is intended as
     a correctness fallback and accepts any positive head dimension.
+
+    Forward-mode AD dual tensors (`torch.autograd.forward_ad`) are accepted.
+    On CUDA they take the one-launch `sdpa_jvp` kernel, so square attention
+    without a sliding window is required, and the result is not differentiable
+    in reverse mode: call under `torch.no_grad()` when any input requires grad.
     """
     window_size = _validate_inputs(
         q,
@@ -414,6 +415,10 @@ def sdpa_bob(
         window_size=window_size,
         q_offset=q_offset,
         k_offset=k_offset,
+    )
+    # CPU duals need no branch: the math fallback is plain differentiable torch
+    dual = q.device.type == "cuda" and any(
+        fwAD.unpack_dual(t).tangent is not None for t in (q, k, v)
     )
     k_offset = operator.index(k_offset)
     q_offset = _infer_q_offset(
@@ -427,6 +432,10 @@ def sdpa_bob(
     is_grouped = q.shape[1] != k.shape[1]
 
     if is_rectangular:
+        if dual:
+            raise NotImplementedError(
+                "forward-mode AD on CUDA requires equal query and key lengths and offsets"
+            )
         if is_grouped:
             raise NotImplementedError(
                 "FlashBoB GQA/MQA does not support rectangular attention"
@@ -452,6 +461,12 @@ def sdpa_bob(
     window_size = effective_window(
         q.shape[-2], window_size, is_causal=is_causal
     )
+    if dual:
+        if window_size:
+            raise NotImplementedError("forward-mode AD on CUDA does not support sliding windows")
+        return fwAD.make_dual(
+            *sdpa_jvp(*_dual_operands(q, k, v), is_causal=is_causal, scale=scale)
+        )
     if is_grouped:
         _check_gqa_support(q, k, window_size=window_size)
     if q.device.type != "cuda":
@@ -466,3 +481,72 @@ def sdpa_bob(
     return SDPAWithBoB.apply(
         q, k, v, None, None, is_causal, window_size, scale
     )
+
+
+def _dual_operands(q, k, v):
+    """Primals then tangents of forward-AD inputs; a missing tangent is zero."""
+    if torch.is_inference_mode_enabled():
+        # make_dual returns a plain tensor there, silently dropping the tangent
+        raise NotImplementedError(
+            "forward-mode AD drops tangents under torch.inference_mode(); use torch.no_grad()"
+        )
+    primals, tangents = zip(*(fwAD.unpack_dual(t) for t in (q, k, v)))
+    # zeros_like keeps a projection view's strides, so no layout copy follows
+    tangents = tuple(
+        torch.zeros_like(p) if t is None else t for p, t in zip(primals, tangents)
+    )
+    return (*primals, *tangents)
+
+
+def sdpa_jvp(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    u_q: torch.Tensor,
+    u_k: torch.Tensor,
+    u_v: torch.Tensor,
+    *,
+    is_causal: bool = False,
+    scale: float | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    r"""Attention output and its forward-mode tangent, $(O, \dot O)$.
+
+    `q, u_q` are $[B,H_Q,N,D]$ and `k, v, u_k, u_v` are $[B,H_{KV},N,D]$ with
+    $H_{KV}$ dividing $H_Q$; each tangent matches its primal's shape, dtype
+    and device. CUDA computes both outputs in one Triton launch for FP16 or
+    BF16 with $D\in\{32,64,128\}$, dense or causal; strided views with unit
+    feature stride are read without copies. CPU uses a materialized math
+    reference. Equal query and key lengths only, no sliding window.
+
+    The result is not differentiable in reverse mode. Inputs that require
+    grad are rejected unless grad is disabled.
+    """
+    _validate_inputs(
+        q, k, v, is_causal=is_causal, scale=scale, window_size=0, q_offset=None, k_offset=0,
+    )
+    for name, primal, tangent in (("u_q", q, u_q), ("u_k", k, u_k), ("u_v", v, u_v)):
+        if not isinstance(tangent, torch.Tensor):
+            raise TypeError(f"{name} must be a torch.Tensor")
+        if (tangent.shape, tangent.dtype, tangent.device) != (primal.shape, primal.dtype, primal.device):
+            raise ValueError(
+                f"{name} must match its primal's shape, dtype and device, got "
+                f"{tuple(tangent.shape)} {tangent.dtype} {tangent.device} for "
+                f"{tuple(primal.shape)} {primal.dtype} {primal.device}"
+            )
+    operands = (q, k, v, u_q, u_k, u_v)
+    if any(fwAD.unpack_dual(t).tangent is not None for t in operands):
+        raise NotImplementedError(
+            "sdpa_jvp takes explicit tangents; pass dual tensors to sdpa_bob instead"
+        )
+    if q.shape[-2] != k.shape[-2]:
+        raise NotImplementedError("sdpa_jvp requires equal query and key lengths")
+    if torch.is_grad_enabled() and any(t.requires_grad for t in operands):
+        raise NotImplementedError(
+            "the attention JVP is not differentiable in reverse mode; wrap the call in "
+            "torch.no_grad()"
+        )
+    if q.device.type != "cuda":
+        return sdpa_jvp_math(*operands, is_causal=is_causal, scale=scale)
+    operands = tuple(t if t.stride(-1) == 1 else t.contiguous() for t in operands)
+    score_scale = q.shape[-1] ** -0.5 if scale is None else float(scale)
+    return jvp.attention_jvp(*operands, causal=is_causal, scale=score_scale)
