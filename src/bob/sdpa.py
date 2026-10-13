@@ -485,11 +485,6 @@ def sdpa_bob(
 
 def _dual_operands(q, k, v):
     """Primals then tangents of forward-AD inputs; a missing tangent is zero."""
-    if torch.is_inference_mode_enabled():
-        # make_dual returns a plain tensor there, silently dropping the tangent
-        raise NotImplementedError(
-            "forward-mode AD drops tangents under torch.inference_mode(); use torch.no_grad()"
-        )
     primals, tangents = zip(*(fwAD.unpack_dual(t) for t in (q, k, v)))
     # zeros_like keeps a projection view's strides, so no layout copy follows
     tangents = tuple(

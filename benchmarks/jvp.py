@@ -14,7 +14,7 @@ Every arm computes $(O, \dot O)$ for the same causal BF16 inputs:
 
 Correctness: each arm's output on the first batch element and first two heads
 is compared with forward-mode AD in FP64 on that slice; nonfinite values are
-counted first. `bob` must pass `err <= max(1.5 * err_math, half_unit)`, or
+counted first. `bob` must pass `err <= max(1.5 * err_math, unit)`, or
 the run exits 1; a baseline that fails is reported and not timed.
 
 Timing: CUDA events per call, arms rotated every sample, after per-arm warmup.
@@ -52,7 +52,7 @@ SHAPES = {
     "150m-1k": (32, 12, 1024, 64),
     "150m-8k": (4, 12, 8192, 64),
 }
-HALF_UNIT = {torch.bfloat16: 2.0 ** -9, torch.float16: 2.0 ** -12}
+UNIT = {torch.bfloat16: 2.0 ** -8, torch.float16: 2.0 ** -11}
 
 
 def scm_module():
@@ -100,7 +100,7 @@ def slice_errors(outputs, operands):
     piece = tuple(t[:1, :2] for t in operands)
     exact = math_arm(*(t.double() for t in piece))
     same_dtype = relative_l2(math_arm(*piece)[1], exact[1])
-    errors = {"bound": max(1.5 * same_dtype, HALF_UNIT[operands[0].dtype])}
+    errors = {"bound": max(1.5 * same_dtype, UNIT[operands[0].dtype])}
     for name, result, reference in zip(("O", "O_dot"), outputs, exact):
         if result is None:
             continue

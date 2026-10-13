@@ -108,8 +108,9 @@ On CUDA one Triton launch computes both outputs and reads strided projection
 views without copying them. Its primal output agrees with the `sdpa_bob`
 forward to storage rounding but is not bitwise identical. The result is not
 differentiable in reverse mode: inputs that require grad must be passed under
-`torch.no_grad()`. Calls under `torch.inference_mode()` are rejected because
-PyTorch drops dual tangents there. CPU dual tensors take the ordinary math
+`torch.no_grad()`. Under `torch.inference_mode()` PyTorch disables forward-mode
+AD for every operator, so dual inputs arrive without tangents and the call is an
+ordinary forward. CPU dual tensors take the ordinary math
 fallback, which PyTorch differentiates in either mode.
 
 Inputs may be noncontiguous. Outputs and gradients are returned in ordinary

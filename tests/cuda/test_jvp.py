@@ -2,8 +2,11 @@
 
 The reference is forward-mode AD through the materialized attention in FP64.
 A result passes when its relative L2 error is at most 1.5 times the error of
-the same materialized attention run in the input dtype, or half a unit of
-storage roundoff when that arm is exact (one key makes the softmax exactly 1).
+the same materialized attention run in the input dtype, or one unit of storage
+roundoff $u$ when that arm is exact. With one key the softmax is exactly 1 and
+the reference tangent is exactly $U_V$, while the kernel rounds $p\circ F$ to
+the storage dtype before the value dot and rounds the output once, giving a
+relative error up to about $\tfrac{u}{2}(1 + \lVert FV\rVert/\lVert U_V\rVert)$.
 """
 
 import functools
@@ -21,7 +24,7 @@ from benchmarks.attention import attention_reference
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 
 BF16, FP16 = torch.bfloat16, torch.float16
-HALF_UNIT = {BF16: 2.0 ** -9, FP16: 2.0 ** -12}
+UNIT = {BF16: 2.0 ** -8, FP16: 2.0 ** -11}
 
 # a covering design over head dim, length tails, masking, dtype, layout, grouping
 # and saturation; the full product would compile hundreds of specializations
@@ -84,7 +87,7 @@ def _check_against_fp64(actual, operands, causal):
         nonfinite = (~torch.isfinite(result)).sum().item()
         assert nonfinite == 0, f"{name}: {nonfinite} nonfinite values"
         error = _relative_l2(result, reference)
-        bound = max(1.5 * _relative_l2(baseline, reference), HALF_UNIT[dtype])
+        bound = max(1.5 * _relative_l2(baseline, reference), UNIT[dtype])
         assert error <= bound, f"{name}: relative L2 {error:.3e} > {bound:.3e}"
 
 
@@ -151,5 +154,3 @@ def test_dual_tensors_that_require_grad_are_rejected_with_grad_enabled():
         with pytest.raises(NotImplementedError, match="window"):
             with torch.no_grad():
                 sdpa_bob(dual, k, v, is_causal=True, window_size=16)
-        with torch.inference_mode(), pytest.raises(NotImplementedError, match="inference_mode"):
-            sdpa_bob(dual, k, v, is_causal=True)
