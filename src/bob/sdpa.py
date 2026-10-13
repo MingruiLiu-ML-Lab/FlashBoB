@@ -273,6 +273,12 @@ class BoBSecondOrder(Function):
 
     @staticmethod
     def backward(ctx, ddQ, ddK, ddV):
+        # Raw Triton launches cannot record a derivative graph for third order.
+        if torch.is_grad_enabled():
+            raise RuntimeError(
+                "FlashBoB third-order differentiation is unsupported; "
+                "compute the second derivative with create_graph=False"
+            )
         q, k, v, out, lse, dO, dQ = ctx.saved_tensors
         grads = _second_backward(
             q,
@@ -297,6 +303,7 @@ class BoBSecondOrder(Function):
 class SDPAWithBoB(Function):
     @staticmethod
     def forward(ctx, q, k, v, q_offset, k_offset, is_causal, window_size, scale):
+        ctx.set_materialize_grads(False)
         if q_offset is None:
             aux = attention.forward(
                 q,
@@ -330,6 +337,10 @@ class SDPAWithBoB(Function):
 
     @staticmethod
     def backward(ctx, dO):
+        # BoB returns no cotangent for its saved output. Avoid a first backward
+        # on an autograd-materialized zero when no downstream g_O exists.
+        if dO is None:
+            return (None,) * 8
         q, k, v, out, lse = ctx.saved_tensors
         if not torch.is_grad_enabled():
             dQ, dK, dV = _first_backward(
@@ -400,6 +411,10 @@ def sdpa_bob(
 
     CPU calls PyTorch's differentiable math implementation. It is intended as
     a correctness fallback and accepts any positive head dimension.
+
+    CUDA reverse mode supports derivatives through second order. Building a
+    graph for the second derivative raises because third-order differentiation
+    is unsupported.
 
     Forward-mode AD dual tensors (`torch.autograd.forward_ad`) are accepted.
     On CUDA they take the one-launch `sdpa_jvp` kernel, so square attention

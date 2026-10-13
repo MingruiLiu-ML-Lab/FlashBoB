@@ -83,8 +83,12 @@ positive when supplied.
 ## Differentiation
 
 Reverse-mode differentiation is supported through second order. Call the first
-`torch.autograd.grad` with `create_graph=True`. Dropout, a user-provided bias,
-and `torch.func` transforms are outside the supported API.
+`torch.autograd.grad` with `create_graph=True` and the second with
+`create_graph=False` (the default). On CUDA the second backward runs Triton
+kernels that record no graph, so requesting a graph through it, which would be
+needed for a third derivative, raises instead of returning silent zeros.
+Dropout, a user-provided bias, and `torch.func` transforms are outside the
+supported API.
 
 ### Forward mode
 
