@@ -221,10 +221,10 @@ def run_with_oom_capture(
 
 
 def time_once(fn: Callable[[], object], device: torch.device) -> float:
-    """Milliseconds for one call, for comparisons that alternate arms.
+    """Milliseconds for one call, for comparisons that alternate backends.
 
     `measure_time_and_peak` owns the closed warmup-and-repeat loop. A paired
-    comparison has to interleave its arms sample by sample, so it needs the
+    comparison has to interleave its backends sample by sample, so it needs the
     single-shot primitive instead.
     """
     start = torch.cuda.Event(enable_timing=True)

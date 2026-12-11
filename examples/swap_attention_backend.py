@@ -29,8 +29,8 @@ class CausalSelfAttention(nn.Module):
     """Ordinary causal self-attention with a swappable attention callable.
 
     `attention` is called as `attention(q, k, v, is_causal=True)` on
-    `[B, H, N, D]` tensors, the contract `F.scaled_dot_product_attention` and
-    `sdpa_bob` both satisfy.
+    `[B, H, N, D]` tensors, the call signature that
+    `F.scaled_dot_product_attention` and `sdpa_bob` share.
     """
 
     def __init__(self, dim: int, n_head: int, attention=F.scaled_dot_product_attention):

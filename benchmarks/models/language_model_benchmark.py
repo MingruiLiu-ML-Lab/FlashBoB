@@ -484,7 +484,7 @@ def make_model(
     window_size: int = 0,
     model_factory=GPT,
 ) -> nn.Module:
-    """Build one deterministic benchmark arm without resident peer models."""
+    """Build one deterministic benchmark model without resident peer models."""
 
     torch.manual_seed(seed)
     model = model_factory(
@@ -999,7 +999,7 @@ def main():
     if not refs:
         raise ValueError("no reference backends remain after excluding the candidate backend")
     # sdpa_flash_public explicitly requests native FlashAttention and requires
-    # CUDA. Reject unsupported benchmark arms before starting the sweep.
+    # CUDA. Reject unsupported benchmark backends before starting the sweep.
     if not device.startswith("cuda") and "flash" in {args.candidate_backend, *refs}:
         raise ValueError(
             "the explicit 'flash' backend requires a CUDA device; "
