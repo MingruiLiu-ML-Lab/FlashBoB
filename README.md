@@ -81,9 +81,14 @@ launch, for Gauss-Newton and other forward-mode products. `sdpa_bob` accepts
 forward-mode dual tensors and takes the same kernel:
 
 ```python
+import torch
 import torch.autograd.forward_ad as fwAD
 from bob import sdpa_bob, sdpa_jvp
 
+q, k, v, u_q, u_k, u_v = (
+    torch.randn(2, 8, 1024, 64, device="cuda", dtype=torch.bfloat16)
+    for _ in range(6)
+)
 out, out_dot = sdpa_jvp(q, k, v, u_q, u_k, u_v, is_causal=True)
 
 with torch.no_grad(), fwAD.dual_level():
@@ -123,11 +128,11 @@ demonstrates, and the conversion table between this API and
   attention without a window.
 - CUDA GQA/MQA: BF16, equal query and key lengths, group size at most 32.
 - Reverse-mode differentiation through second order; forward-mode JVP on
-  square attention without a window.
+  square attention without a window, also at head dimension 48.
 - No dropout or user-provided attention bias.
 
-See [docs/support.md](docs/support.md) for the complete input, route, and
-software compatibility requirements.
+See [docs/support.md](docs/support.md) for every supported geometry, dtype,
+head dimension, and software version.
 
 ## Verify
 
@@ -158,10 +163,10 @@ benchmarks/    experiment runners and preserved comparison implementations
 If you use FlashBoB in your work, please cite our paper:
 
 ```bibtex
-@misc{givans2026flashbob,
-  title  = {FlashBoB: I/O-Efficient Exact Backward-over-Backward for Softmax Attention},
-  author = {Anthony Givans and Michael Crawshaw and Mingrui Liu},
-  year   = {2026},
-  note   = {Manuscript under review at NeurIPS},
+@inproceedings{givans2026flashbob,
+  title     = {FlashBoB: I/O-Efficient Exact Backward-over-Backward for Softmax Attention},
+  author    = {Anthony Givans and Michael Crawshaw and Mingrui Liu},
+  booktitle = {Advances in Neural Information Processing Systems},
+  year      = {2026},
 }
 ```

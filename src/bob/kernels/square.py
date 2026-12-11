@@ -37,7 +37,7 @@ from .common import COL_PASS_CONFIGS, ROW_PASS_CONFIGS
         "N_BUCKET",
         "D_MODEL",
         "IS_CAUSAL",
-        "WINDOW_SIZE",
+        "WINDOW_BUCKET",
         "DOT_INPUT_PRECISION",
         "REUSE_DQ",
         "USE_BF16_SOURCE_DOTS",
@@ -76,6 +76,9 @@ def _row_pass_kernel(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     WINDOW_SIZE: tl.constexpr,
+    # bucketed window: the autotune cache key only, never masking.
+    # see `common.autotune_window_bucket`.
+    WINDOW_BUCKET: tl.constexpr,
     IS_CAUSAL: tl.constexpr,
     DOT_INPUT_PRECISION: tl.constexpr,
     REUSE_DQ: tl.constexpr,
@@ -243,7 +246,7 @@ def _row_pass_kernel(
         "N_BUCKET",
         "D_MODEL",
         "IS_CAUSAL",
-        "WINDOW_SIZE",
+        "WINDOW_BUCKET",
         "DOT_INPUT_PRECISION",
         "USE_BF16_SOURCE_DOTS",
         "ZERO_UQ",
@@ -279,6 +282,9 @@ def _col_pass_kernel(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     WINDOW_SIZE: tl.constexpr,
+    # bucketed window: the autotune cache key only, never masking.
+    # see `common.autotune_window_bucket`.
+    WINDOW_BUCKET: tl.constexpr,
     IS_CAUSAL: tl.constexpr,
     DOT_INPUT_PRECISION: tl.constexpr,
     USE_BF16_SOURCE_DOTS: tl.constexpr,
@@ -482,6 +488,7 @@ def bob_2pass(
         D_MODEL=D,
         scale=score_scale,
         WINDOW_SIZE=window_size,
+        WINDOW_BUCKET=common.autotune_window_bucket(window_size),
         IS_CAUSAL=causal,
         DOT_INPUT_PRECISION=common.DOT_PRECISION[Q.dtype],
         REUSE_DQ=reuse_dq,
@@ -514,6 +521,7 @@ def bob_2pass(
         D_MODEL=D,
         scale=score_scale,
         WINDOW_SIZE=window_size,
+        WINDOW_BUCKET=common.autotune_window_bucket(window_size),
         IS_CAUSAL=causal,
         DOT_INPUT_PRECISION=common.DOT_PRECISION[Q.dtype],
         USE_BF16_SOURCE_DOTS=bf16_source_dots,

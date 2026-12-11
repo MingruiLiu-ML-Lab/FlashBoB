@@ -15,8 +15,7 @@ Source dots use the storage dtype with FP32 accumulation. Statistics, $F$, and
 the output accumulators stay FP32; only $p$ and $p\circ F$ are rounded to the
 storage dtype as value-dot operands. No LSE or intermediate tensor is written.
 
-Ported from FlashBoB-2 (`flashbob/kernels/triton/jvp_fused.py`, round 2,
-sha256 842edf10...). Grouped-query heads use key/value head `h // GROUP`,
+Grouped-query heads use key/value head `h // GROUP`,
 which equals `repeat_interleave` and needs no cross-head reduction. At D128,
 two CTAs compute separate value-feature halves, repeating the score and
 tangent products to reduce each CTA's value-accumulator storage. D64 keeps
@@ -138,8 +137,16 @@ def attention_jvp(q, k, v, u_q, u_k, u_v, *, causal: bool, scale: float):
     $H_{kv}$ dividing $H$; all six share one CUDA device and an FP16 or BF16
     dtype, and have unit feature stride. Batch, head and sequence strides may
     differ per operand: projection views are read as they lie. The caller
-    validates this contract; `scale` is the resolved score scale.
+    validates these requirements; `scale` is the resolved score scale.
     """
+    if q.shape[-1] == 48:
+        # zero-padding the features leaves every score and value product
+        # unchanged, so $d=48$ runs on the $d=64$ kernel with the caller's scale
+        padded = tuple(
+            torch.nn.functional.pad(t, (0, 16)) for t in (q, k, v, u_q, u_k, u_v)
+        )
+        out, tangent = attention_jvp(*padded, causal=causal, scale=scale)
+        return out[..., :48].contiguous(), tangent[..., :48].contiguous()
     b, h, n, d = q.shape
     operands = (q, k, v, u_q, u_k, u_v)
     strides = tuple(t.stride()[:3] for t in operands)

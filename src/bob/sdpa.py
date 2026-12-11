@@ -15,7 +15,7 @@ from bob.kernels import gqa, jvp, rectangular, square
 __all__ = ["sdpa_bob", "sdpa_jvp"]
 
 CUDA_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
-CUDA_HEAD_DIMS = (32, 64, 128)
+CUDA_HEAD_DIMS = (32, 48, 64, 128)
 CPU_DTYPES = CUDA_DTYPES
 
 
@@ -30,7 +30,7 @@ def _validate_inputs(
     q_offset: int | None,
     k_offset: int,
 ) -> int:
-    """Validate the complete public contract before selecting a backend."""
+    """Validate every public argument before selecting a backend."""
     if torch._C._are_functorch_transforms_active():
         raise NotImplementedError(
             "torch.func transforms are unsupported; use torch.autograd reverse "
@@ -38,8 +38,6 @@ def _validate_inputs(
         )
 
     for name, tensor in (("q", q), ("k", k), ("v", v)):
-        if not isinstance(tensor, torch.Tensor):
-            raise TypeError(f"{name} must be a torch.Tensor")
         if tensor.ndim != 4:
             raise ValueError(
                 f"{name} must be rank 4 [B, H, N, D], got shape {tuple(tensor.shape)}"
@@ -88,12 +86,14 @@ def _validate_inputs(
             f"CUDA head dimension D must be one of {CUDA_HEAD_DIMS}, got {q.shape[-1]}"
         )
 
+    # a string or an integer would be read by its truth value and change the mask
     if not isinstance(is_causal, bool):
         raise TypeError(f"is_causal must be bool, got {type(is_causal).__name__}")
     window_size = _nonnegative_integer("window_size", window_size)
     if window_size > 0 and not is_causal:
         raise NotImplementedError("window_size>0 requires is_causal=True")
-    _optional_nonnegative_integer("q_offset", q_offset)
+    if q_offset is not None:
+        _nonnegative_integer("q_offset", q_offset)
     _nonnegative_integer("k_offset", k_offset)
     if q.device.type == "cuda" and q.dtype == torch.float32 and (
         q.shape[1] != k.shape[1] or q.shape[-2] != k.shape[-2] or window_size
@@ -104,14 +104,16 @@ def _validate_inputs(
         )
 
     if scale is not None:
+        # True would scale by 1, and a tensor would carry a graph into the kernels
         if isinstance(scale, bool) or not isinstance(scale, numbers.Real):
             raise TypeError(f"scale must be a finite positive number, got {scale!r}")
-        if not math.isfinite(float(scale)) or float(scale) <= 0.0:
+        if not (math.isfinite(scale) and scale > 0):
             raise ValueError(f"scale must be a finite positive number, got {scale!r}")
     return window_size
 
 
 def _nonnegative_integer(name: str, value: int) -> int:
+    # a float would be truncated and True read as 1, silently changing the mask
     if isinstance(value, bool):
         raise TypeError(f"{name} must be an integer, got {value!r}")
     try:
@@ -121,12 +123,6 @@ def _nonnegative_integer(name: str, value: int) -> int:
     if value < 0:
         raise ValueError(f"{name} must be >= 0, got {value}")
     return value
-
-
-def _optional_nonnegative_integer(name: str, value: int | None) -> int | None:
-    if value is None:
-        return None
-    return _nonnegative_integer(name, value)
 
 
 def _check_gqa_support(q: torch.Tensor, k: torch.Tensor, *, window_size: int) -> None:
@@ -177,6 +173,10 @@ def _first_backward(q, k, v, dO, out, lse, meta, *, q_offset, k_offset,
 
 def _second_backward(q, k, v, out, lse, dO, dQ, ddQ, ddK, ddV, *,
                      q_offset, k_offset, is_causal, window_size, scale):
+    if q.shape[-1] == 48:
+        raise NotImplementedError(
+            "the second backward does not support head dimension 48"
+        )
     zero_tangents = (ddQ is None, ddK is None, ddV is None)
     ddQ = q if ddQ is None else ddQ.contiguous()
     ddK = k if ddK is None else ddK.contiguous()
@@ -428,7 +428,7 @@ def sdpa_bob(
     """Compute SDPA with a FlashBoB second backward.
 
     Tensors use [batch, heads, sequence, head_dim] layout. CUDA supports FP16
-    and BF16 with head dimensions 32, 64, or 128, and FP32 for square MHA without
+    and BF16 with head dimensions 32, 48, 64, or 128, and FP32 for square MHA without
     a window (efficient-attention front end, TF32x3 second backward, reverse mode
     only). Square BF16 attention also
     supports grouped and multi-query heads. Grouped heads cannot be combined
@@ -439,10 +439,11 @@ def sdpa_bob(
 
     CUDA reverse mode supports derivatives through second order. Building a
     graph for the second derivative raises because third-order differentiation
-    is unsupported.
+    is unsupported. D=48 supports first order only, for square FP16/BF16 MHA
+    without a window; its second derivative raises NotImplementedError.
 
     Forward-mode AD dual tensors (`torch.autograd.forward_ad`) are accepted.
-    On CUDA they take the one-launch `sdpa_jvp` kernel, so square attention
+    On CUDA they take the `sdpa_jvp` path, so square attention
     without a sliding window is required, and the result is not differentiable
     in reverse mode: call under `torch.no_grad()` when any input requires grad.
     """
@@ -468,8 +469,25 @@ def sdpa_bob(
         k_offset=k_offset,
         is_causal=is_causal,
     )
+    # a query with no visible key has an empty softmax, whose output is NaN
+    if is_causal and (
+        q_offset < k_offset
+        or (window_size and q_offset + q.shape[-2] - window_size >= k_offset + k.shape[-2])
+    ):
+        raise ValueError(
+            "every query must attend to at least one key: got "
+            f"q_offset={q_offset}, k_offset={k_offset}, window_size={window_size}"
+        )
     is_rectangular = q.shape[-2] != k.shape[-2] or q_offset != k_offset
     is_grouped = q.shape[1] != k.shape[1]
+
+    if q.is_cuda and q.shape[-1] == 48 and not dual and (
+        is_rectangular or is_grouped or window_size or q.dtype == torch.float32
+    ):
+        raise NotImplementedError(
+            "head dimension 48 in reverse mode requires square FP16 or BF16 MHA "
+            "without a window"
+        )
 
     if is_rectangular:
         if dual:
@@ -548,10 +566,13 @@ def sdpa_jvp(
 
     `q, u_q` are $[B,H_Q,N,D]$ and `k, v, u_k, u_v` are $[B,H_{KV},N,D]$ with
     $H_{KV}$ dividing $H_Q$; each tangent matches its primal's shape, dtype
-    and device. CUDA computes both outputs in one Triton launch for FP16 or
-    BF16 with $D\in\{32,64,128\}$, dense or causal; strided views with unit
+    and device. CUDA computes both outputs with a Triton kernel for FP16 or
+    BF16 with $D\in\{32,48,64,128\}$, dense or causal; strided views with unit
     feature stride are read without copies. CPU uses a materialized math
     reference. Equal query and key lengths only, no sliding window.
+
+    D=48 pads features to 64 and slices the outputs, adding linear-size copies.
+    The other supported dimensions use one launch without these copies.
 
     The result is not differentiable in reverse mode. Inputs that require
     grad are rejected unless grad is disabled.
@@ -560,8 +581,6 @@ def sdpa_jvp(
         q, k, v, is_causal=is_causal, scale=scale, window_size=0, q_offset=None, k_offset=0,
     )
     for name, primal, tangent in (("u_q", q, u_q), ("u_k", k, u_k), ("u_v", v, u_v)):
-        if not isinstance(tangent, torch.Tensor):
-            raise TypeError(f"{name} must be a torch.Tensor")
         if (tangent.shape, tangent.dtype, tangent.device) != (primal.shape, primal.dtype, primal.device):
             raise ValueError(
                 f"{name} must match its primal's shape, dtype and device, got "

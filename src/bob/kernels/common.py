@@ -119,24 +119,40 @@ ROW_PASS_CONFIGS = _row_configs()
 COL_PASS_CONFIGS = _col_configs()
 
 # Above this length, a historical run measured 1,909 seconds for one autotune
-# pass at $N=32{,}768$, and per-configuration runtime grows as $N^2$.
-# Bucketing the length in the autotune cache key here
-# reuses the 32K winner at every longer length, so the long-context baseline is
-# the schedule the autotuner picked where tuning is still affordable rather than
-# a hand-picked tile. The bucket only helps inside one process: a fresh worker
-# tunes again at its true length unless the winner is persisted separately.
+# pass at $N=32{,}768$, and per-configuration runtime grows as $N^2$, so every
+# longer length reuses the 32K winner. The bucket only helps inside one process:
+# a fresh worker tunes again unless the winner is persisted
+# (`TRITON_CACHE_AUTOTUNING=1`).
 AUTOTUNE_LENGTH_CEILING = 32768
 
 
 def autotune_length_bucket(n: int) -> int:
     """The sequence length as the Triton autotune cache key sees it.
 
-    Below the ceiling this is the identity, so shorter shapes keep tuning per
-    length. The tiles are shape-agnostic for correctness -- every load and store
-    is masked against the true `N` -- so reusing a longer shape's winner is a
-    schedule choice, never a numerics one.
+    Lengths round up to a power of two, capped at the ceiling, so a new length
+    costs one compile of its bucket's winner instead of a sweep of every
+    configuration (150 to 210 s per key on A100). The tiles are shape-agnostic
+    for correctness -- every load and store is masked against the true `N` -- so
+    reusing a neighbouring length's winner is a schedule choice, never a
+    numerics one. The winner is whichever length of the bucket tuned first.
     """
-    return min(int(n), AUTOTUNE_LENGTH_CEILING)
+    return min(1 << (int(n) - 1).bit_length(), AUTOTUNE_LENGTH_CEILING)
+
+
+# beyond this width a window's tile preference is the dense causal one
+AUTOTUNE_WINDOW_CEILING = 1024
+
+
+def autotune_window_bucket(window_size: int) -> int:
+    """The sliding-window width as the Triton autotune cache key sees it.
+
+    0 (no window) stays 0; a positive width rounds up to a power of two, capped
+    at the ceiling. `WINDOW_SIZE` itself stays a constexpr, so the masks use the
+    exact width.
+    """
+    if window_size == 0:
+        return 0
+    return min(1 << (int(window_size) - 1).bit_length(), AUTOTUNE_WINDOW_CEILING)
 
 
 LEGACY_SMEM_LIMIT = 95 * 1024
@@ -317,7 +333,7 @@ def _prune_configs(
         if (axis == "col" and cc >= 10
                 and block_n >= 64 and block_m >= 64 and cfg.num_warps >= 4):
             continue
-        # GradMem 128k gate, Triton 3.4 / B200: BF16-source BM64/BN32
+        # GradMem 128k check, Triton 3.4 / B200: BF16-source BM64/BN32
         # corrupts Qbar/dObar at 4 and 8 warps, stages 2 and 3 (N=4096,
         # 32768). BM32/BN32 passes the same FP64 oracle. Keep D128 row
         # tiles at <=32 until wider configurations are separately validated.
