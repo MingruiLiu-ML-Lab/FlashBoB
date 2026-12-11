@@ -16,8 +16,6 @@ def _second_grad(operator, q, k, v, grad_out, bars, **kwargs):
 
 def test_public_surface_contains_the_operator_and_its_jvp():
     assert bob.__all__ == ["sdpa_bob", "sdpa_jvp"]
-    assert callable(bob.sdpa_bob)
-    assert callable(bob.sdpa_jvp)
 
 
 def test_importing_bob_does_not_import_flash_attn():

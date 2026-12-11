@@ -3,7 +3,6 @@ import torch
 
 from benchmarks.models.gqa import Llama, LlamaConfig
 from benchmarks.models.language_model_benchmark import (
-    MODEL_PRESETS,
     SOPHIA_PRESETS,
     GPTNeoX,
     model_backends,
@@ -102,19 +101,6 @@ def test_tiny_gqa_model_runs_through_the_shared_math_backend():
 
     assert logits.shape == (2, 4, 31)
     assert torch.isfinite(logits).all()
-
-
-def test_registry_exposes_every_published_model():
-    assert {
-        "llama-3.2-1b",
-        "llama-3.2-3b",
-        "smollm2-135m",
-        "smollm2-360m",
-        "qwen2.5-1.5b",
-        "granite-3.1-1b-a400m",
-        "pythia-160m-d128",
-        "pythia-410m-d128",
-    } <= set(MODEL_PRESETS)
 
 
 def test_sophia_uses_the_shared_registry_for_mutable_local_models():

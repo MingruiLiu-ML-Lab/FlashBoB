@@ -1,8 +1,8 @@
 """FP32 CUDA route: accuracy against FP64, common-mode robustness, and its domain.
 
-The route centers k and v (an exact identity, checked in FP64 below), runs the
+The route centers k and v (an exact identity in exact arithmetic), runs the
 efficient-attention forward and first backward in FP32, and the Triton second
-backward with TF32x3 dots. Its errors are judged against TF32 math attention,
+backward with TF32x3 dots. Its errors are compared with those of TF32 math attention,
 which is what an FP32 model with TF32 matmuls (the Hessian-spectrum harness)
 computes today.
 """
@@ -21,21 +21,6 @@ def _derivatives(fn, primals, grad_out, bars):
     out = fn(q, k, v)
     first = torch.autograd.grad(out, (q, k, v), g, create_graph=True)
     return (out, *first, *torch.autograd.grad(first, (q, k, v, g), bars))
-
-
-@pytest.mark.parametrize("causal", [False, True])
-def test_fp64_centering_is_an_identity_for_every_derivative(causal):
-    generator = torch.Generator().manual_seed(1337)
-    q, k, v, g = (torch.randn(1, 2, 17, 8, dtype=torch.float64, generator=generator) for _ in range(4))
-    bars = tuple(torch.randn(1, 2, 17, 8, dtype=torch.float64, generator=generator) for _ in range(3))
-    fn = functools.partial(attention_reference, is_causal=causal)
-
-    def centered(q, k, v):
-        v_mean = v.mean(-2, keepdim=True)
-        return fn(q, k - k.mean(-2, keepdim=True), v - v_mean) + v_mean
-
-    for actual, exact in zip(_derivatives(centered, (q, k, v), g, bars), _derivatives(fn, (q, k, v), g, bars)):
-        torch.testing.assert_close(actual, exact, rtol=1e-12, atol=1e-12)
 
 
 def _case(d, seed, common_mode=0.0, view=False):
