@@ -1,5 +1,7 @@
 .venv/
 agent_space/
+benchmarks/results/
+docs/claude/
 __pycache__/
 *.py[cod]
 *.egg-info/
