@@ -3,7 +3,7 @@
 `CUDNN_MIN_COMPUTE_CAPABILITY` decides whether dense attention runs on cuDNN or
 on aten FlashAttention. This measures both, changing exactly one factor: the
 fused operator supplying the forward and the first backward. The Triton second
-backward, the tensors, and the timing order are identical across arms, so a
+backward, the tensors, and the timing order are identical across the two operators, so a
 difference here is attributable to the front end alone.
 
 Run it on each new architecture before using the threshold there:
@@ -40,7 +40,7 @@ ROW_FIELDS = [
 
 
 def _force(use_cudnn: bool):
-    """Override the shipped compute-capability choice for one arm."""
+    """Override the shipped compute-capability choice for one measurement."""
     attention.dense_front_end_is_cudnn = lambda _index: use_cudnn
 
 
@@ -81,10 +81,10 @@ def measure(seq_len, heads, head_dim, warmup, iters) -> list[dict]:
             _force(use_cudnn)
             for _ in range(warmup):
                 step()
-        # alternate arms so clock drift and thermal throttling hit both equally
+        # alternate operators so clock drift and thermal throttling hit both equally
         for index in range(iters):
-            arms = ((True, "cudnn"), (False, "flash"))
-            for use_cudnn, name in (arms if index % 2 == 0 else arms[::-1]):
+            operators = ((True, "cudnn"), (False, "flash"))
+            for use_cudnn, name in (operators if index % 2 == 0 else operators[::-1]):
                 _force(use_cudnn)
                 samples[name].append(time_once(step, CUDA))
         cudnn_ms = statistics.median(samples["cudnn"])

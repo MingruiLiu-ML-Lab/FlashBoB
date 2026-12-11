@@ -57,7 +57,7 @@ from . import common
 # loaded at storage precision in a historical H100 measurement.
 #
 # Sweeping warp count and pipeline depth as well, the way `common`
-# does, would take these families from 26 configurations to 198. The campaign
+# does, would take these families from 26 configurations to 198. A run
 # pays that cold autotune once per persisted geometry (677 s at N=32768 for the
 # 16 configurations this module had), so warps and stages stay fixed here.
 ROW_CONFIGS = [

@@ -58,7 +58,6 @@ on bfloat16 gradients depends strongly on the gradient magnitudes. Where an
 example asserts an accuracy bound, FlashBoB's error must be at most twice the
 PyTorch baseline's error on the same inputs.
 
-Timings use CUDA events after warmup and report the median. These
-single-configuration measurements illustrate the examples. Paper-scale
-reproduction uses the harness and methodology in
-[../benchmarks/README.md](../benchmarks/README.md).
+Timings use CUDA events after warmup and report the median.
+[../benchmarks/README.md](../benchmarks/README.md) describes the full benchmark
+suite.

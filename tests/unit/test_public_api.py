@@ -14,9 +14,8 @@ def _second_grad(operator, q, k, v, grad_out, bars, **kwargs):
     return torch.autograd.grad(first, (q, k, v, grad_out), bars)
 
 
-def test_public_surface_contains_exactly_one_operator():
-    assert bob.__all__ == ["sdpa_bob"]
-    assert callable(bob.sdpa_bob)
+def test_public_surface_contains_the_operator_and_its_jvp():
+    assert bob.__all__ == ["sdpa_bob", "sdpa_jvp"]
 
 
 def test_importing_bob_does_not_import_flash_attn():

@@ -11,7 +11,8 @@ and the zero-input-gradient specializations are independent flags.
 
 Tensors are passed at storage precision. `bf16_source_dots` determines the
 precision of a loaded tile. When disabled, tiles are converted to FP32 after
-load and every `tl.dot` runs in TF32. When enabled, tiles remain at storage
+load and every `tl.dot` uses `common.DOT_PRECISION` for the storage dtype
+(TF32, or TF32x3 for FP32 storage). When enabled, tiles remain at storage
 precision and the dots run on the BF16 tensor cores.
 
 $D$ is computed inside the row pass from the O and dO tiles it loads, then
@@ -36,7 +37,7 @@ from .common import COL_PASS_CONFIGS, ROW_PASS_CONFIGS
         "N_BUCKET",
         "D_MODEL",
         "IS_CAUSAL",
-        "WINDOW_SIZE",
+        "WINDOW_BUCKET",
         "DOT_INPUT_PRECISION",
         "REUSE_DQ",
         "USE_BF16_SOURCE_DOTS",
@@ -75,6 +76,9 @@ def _row_pass_kernel(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     WINDOW_SIZE: tl.constexpr,
+    # bucketed window: the autotune cache key only, never masking.
+    # see `common.autotune_window_bucket`.
+    WINDOW_BUCKET: tl.constexpr,
     IS_CAUSAL: tl.constexpr,
     DOT_INPUT_PRECISION: tl.constexpr,
     REUSE_DQ: tl.constexpr,
@@ -242,7 +246,7 @@ def _row_pass_kernel(
         "N_BUCKET",
         "D_MODEL",
         "IS_CAUSAL",
-        "WINDOW_SIZE",
+        "WINDOW_BUCKET",
         "DOT_INPUT_PRECISION",
         "USE_BF16_SOURCE_DOTS",
         "ZERO_UQ",
@@ -278,6 +282,9 @@ def _col_pass_kernel(
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
     WINDOW_SIZE: tl.constexpr,
+    # bucketed window: the autotune cache key only, never masking.
+    # see `common.autotune_window_bucket`.
+    WINDOW_BUCKET: tl.constexpr,
     IS_CAUSAL: tl.constexpr,
     DOT_INPUT_PRECISION: tl.constexpr,
     USE_BF16_SOURCE_DOTS: tl.constexpr,
@@ -481,8 +488,9 @@ def bob_2pass(
         D_MODEL=D,
         scale=score_scale,
         WINDOW_SIZE=window_size,
+        WINDOW_BUCKET=common.autotune_window_bucket(window_size),
         IS_CAUSAL=causal,
-        DOT_INPUT_PRECISION="tf32",
+        DOT_INPUT_PRECISION=common.DOT_PRECISION[Q.dtype],
         REUSE_DQ=reuse_dq,
         USE_BF16_SOURCE_DOTS=bf16_source_dots,
         ZERO_UQ=zero_uq,
@@ -513,8 +521,9 @@ def bob_2pass(
         D_MODEL=D,
         scale=score_scale,
         WINDOW_SIZE=window_size,
+        WINDOW_BUCKET=common.autotune_window_bucket(window_size),
         IS_CAUSAL=causal,
-        DOT_INPUT_PRECISION="tf32",
+        DOT_INPUT_PRECISION=common.DOT_PRECISION[Q.dtype],
         USE_BF16_SOURCE_DOTS=bf16_source_dots,
         ZERO_UQ=zero_uq,
         ZERO_UK=zero_uk,
