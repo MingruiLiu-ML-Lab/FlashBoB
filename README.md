@@ -1,7 +1,7 @@
 # FlashBoB
 
-FlashBoB adds second-order reverse-mode differentiation to scaled dot-product
-attention (SDPA). Its operator is one PyTorch function that supports
+[FlashBoB](https://arxiv.org/pdf/2609.24089) adds second-order reverse-mode differentiation to scaled dot-product
+attention (SDPA). Its public API is one PyTorch function that supports
 multi-head attention (MHA), grouped-query attention (GQA), multi-query
 attention (MQA), unequal query and key lengths, and causal sliding windows.
 A second function computes the forward-mode Jacobian-vector product.
@@ -165,8 +165,9 @@ If you use FlashBoB in your work, please cite our paper:
 ```bibtex
 @inproceedings{givans2026flashbob,
   title     = {FlashBoB: I/O-Efficient Exact Backward-over-Backward for Softmax Attention},
-  author    = {Anthony Givans and Michael Crawshaw and Mingrui Liu},
+  author    = {Givans, Anthony and Crawshaw, Michael and Liu, Mingrui},
   booktitle = {Advances in Neural Information Processing Systems},
   year      = {2026},
+  url       = {https://arxiv.org/abs/2609.24089}
 }
 ```
